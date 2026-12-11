@@ -61,7 +61,7 @@ async function loadAll() {
     S.state = await api('/state');
     if (S.state.snapshot) { try { S.snap = await api('/snapshot'); derived = null; } catch (e) { if (e.status !== 404) throw e; } }
     S.srcDraft = null; S.ruleDraft = null;
-  } catch (e) { fail(e); }
+  } catch (e) { AM.reportLoadFailure(e, "Couldn't load the Data Health Check"); fail(e); }
   render();
   if (!autoTried) { autoTried = true; maybeAutoRefresh(); }
 }

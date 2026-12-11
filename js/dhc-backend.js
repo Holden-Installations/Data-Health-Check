@@ -14,6 +14,14 @@ const SCHEMA = 1;
 
 const monday = window.mondaySdk ? window.mondaySdk() : null;
 if (monday && API_VERSION) monday.setApiVersion(API_VERSION); // also covers calls made outside query()
+// Error monitoring lives in js/monitoring.js (loaded first in the page head).
+// If that file ever fails to load, these do-nothing stand-ins keep the app working.
+const AM = window.AppMonitoring || {
+  attach() {}, wrapApiCall(p) { return p; }, reportApiFailure(e) { return e; }, reportLoadFailure() {}, report() {}
+};
+if (monday) AM.attach(monday);
+// Schema errors are expected while variants() tries simpler queries, so they are not reported as API errors.
+const SCHEMA_PROBLEM = /Cannot query field|doesn't exist on type|Unknown type|Unknown argument|Fragment cannot be spread|used in position expecting|is not defined by type/i;
 const urlParams = new URLSearchParams(location.search);
 let demo = urlParams.get('demo') === '1';
 let ctx = { userId: null, userName: null, isAdmin: false };
@@ -78,7 +86,7 @@ async function delBlob(prefix) {
 function makeClient(log, maxRetries = SCAN.maxRetries) {
   let calls = 0;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  async function query(q, variables = {}, context = 'query') {
+  async function queryWithRetries(q, variables = {}, context = 'query') {
     let last = 'No response received.';
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       calls++;
@@ -126,11 +134,16 @@ function makeClient(log, maxRetries = SCAN.maxRetries) {
     }
     throw new MondayError(`Gave up after ${maxRetries} attempts on ${context}.\n${last}`);
   }
+  // Reports a failed call once, after its retries are used up (see js/monitoring.js).
+  async function query(q, variables = {}, context = 'query') {
+    try { return await queryWithRetries(q, variables, context); }
+    catch (e) { if (!demo && !SCHEMA_PROBLEM.test((e && e.message) || '')) AM.reportApiFailure(e); throw e; }
+  }
   async function variants(queries, context, startAt = 0, variables = {}) {
     for (let i = startAt; i < queries.length; i++) {
       try { return { data: await query(queries[i], variables, context), variant: i }; }
       catch (e) {
-        const schemaProblem = /Cannot query field|doesn't exist on type|Unknown type|Unknown argument|Fragment cannot be spread|used in position expecting|is not defined by type/i.test(e.message);
+        const schemaProblem = SCHEMA_PROBLEM.test(e.message);
         if (e.fatal || !schemaProblem || i === queries.length - 1) throw e;
         log('warn', `[${context}] Query variant ${i + 1} of ${queries.length} failed, trying a simpler one.`, e.message);
       }
@@ -270,6 +283,7 @@ async function runScan(st) {
       try { if (old && old.prefix !== prefix) await delBlob(old.prefix); } catch (e) { /* old snapshot left behind */ }
     }
   } catch (e) {
+    AM.reportLoadFailure(e, 'Scan stopped');
     st.status = 'failed'; st.error = e.message; st.finishedAt = new Date().toISOString();
     log('error', e.fatal ? 'Scan stopped: monday rejected the request and retrying will not help.' : `Scan stopped by an unexpected error: ${e.message}`, e.fatal ? e.message : e.stack);
   } finally {
@@ -324,7 +338,7 @@ async function route(path, opts = {}) {
       const [b] = await fetchBoardsByIds(makeClient(() => {}, 2), [id]);
       if (!b) throw new Error(`Board ${id} was not found, or you cannot see it.`);
       return { id: String(b.id), name: b.name, type: b.type, workspaceId: b.workspace_id ? String(b.workspace_id) : null, items: b.items_count };
-    } catch (e) { const err = new Error(e.message.split('\n')[0]); err.detail = e.message; throw err; }
+    } catch (e) { const err = new Error(e.message.split('\n')[0]); err.detail = e.message; err.reported = e.reported; throw err; }
   }
   if (p === '/workspaces/lookup') {
     need();
@@ -334,7 +348,7 @@ async function route(path, opts = {}) {
       const ws = await fetchWorkspace(makeClient(() => {}, 2), id);
       if (!ws) throw new Error(`Workspace ${id} was not found, or you are not a member.`);
       return { id: String(ws.id), name: ws.name, kind: ws.kind };
-    } catch (e) { const err = new Error(e.message.split('\n')[0]); err.detail = e.message; throw err; }
+    } catch (e) { const err = new Error(e.message.split('\n')[0]); err.detail = e.message; err.reported = e.reported; throw err; }
   }
   const e = new Error(`Unknown route ${path}`); e.status = 404; throw e;
 }

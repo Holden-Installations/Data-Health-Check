@@ -127,7 +127,7 @@ document.addEventListener('change', ev => {
 });
 
 (async function boot() {
-  try { await window.B.init(); } catch (e) { toast('err', 'The app could not start: ' + e.message, e.stack); }
+  try { await window.B.init(); } catch (e) { AM.reportLoadFailure(e, 'The app could not start'); toast('err', 'The app could not start: ' + e.message, e.stack); }
   subscribe();
   loadAll();
 })();
