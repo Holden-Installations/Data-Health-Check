@@ -41,6 +41,6 @@ const ERROR_ROW_PATTERN = /\b(error|exception|failed|failure|too many requests|d
 const TEST_NAME_PATTERN = /(^|[\s|_-])(test|tmp|temp|sandbox|copy of|duplicate of)([\s|_-]|\d|$)/i;
 
 // ---- standalone settings -------------------------------------------------------------------
-const API_VERSION = '';        // empty means the account default API version (what the PowerShell audit used)
+const API_VERSION = '2026-07'; // fixed to match the n8n workflows (handover doc Section 9.1)
 const ADMIN_USER_IDS = [];     // extra user ids that may run refreshes or change settings, as strings
 const STALE_DAYS = 7;          // the cache counts as stale after this many days

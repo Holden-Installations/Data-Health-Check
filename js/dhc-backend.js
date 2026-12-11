@@ -13,6 +13,7 @@ const RUN_ID = Math.random().toString(36).slice(2);
 const SCHEMA = 1;
 
 const monday = window.mondaySdk ? window.mondaySdk() : null;
+if (monday && API_VERSION) monday.setApiVersion(API_VERSION); // also covers calls made outside query()
 const urlParams = new URLSearchParams(location.search);
 let demo = urlParams.get('demo') === '1';
 let ctx = { userId: null, userName: null, isAdmin: false };

@@ -30,6 +30,14 @@ repo before replacing anything; if the source has a build step, the deploy pipel
 Load order in `index.html` matters: config, engine, API, scan, demo data and backend come before the screen files.
 All files share one scope, so a new top-level name must not reuse one from another file.
 
+## monday.com API version
+
+All monday.com calls use API version **2026-07**, the same as the n8n workflows (handover document, Section 9.1).
+It is set in `js/dhc-config.js` (`const API_VERSION = '2026-07';`). `js/dhc-backend.js` applies it with
+`monday.setApiVersion()` straight after the SDK is created and also passes it on each query, so every call uses it.
+
+To move to a newer API version, change `API_VERSION` in `js/dhc-config.js`, test on a test board, and release.
+
 ## Deploying
 
 `.github/workflows/deploy.yml` uses Holden's shared monday deploy workflow, but **only runs when started by
