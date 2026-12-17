@@ -1,6 +1,5 @@
 /* Data Health Check — dhc-backend.js
- * Standalone backend: runs in the browser inside the monday board view. Storage, the API client,
- * saved settings, the scan runner and the routes the screen calls. Exposes window.B.
+ * Standalone backend: call tracking, storage, the API client, saved settings, the scan runner and routes.
  */
 'use strict';
 
@@ -27,6 +26,31 @@ let demo = urlParams.get('demo') === '1';
 let ctx = { userId: null, userName: null, isAdmin: false };
 const withTimeout = (p, ms) => Promise.race([p, new Promise(res => setTimeout(() => res(null), ms))]);
 
+// ---- call tracking: every monday call has a timeout and leaves a trace ----------------------
+const trace = [];
+const pending = new Map();
+let pendingSeq = 0;
+function track(what, promise, ms) {
+  const id = ++pendingSeq, t0 = Date.now();
+  pending.set(id, { what, t0 });
+  let timer;
+  const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`monday did not answer within ${Math.round(ms / 1000)} s (${what})`)), ms); });
+  const finish = (ok, e) => { clearTimeout(timer); pending.delete(id); trace.unshift({ t: new Date().toISOString(), what, ms: Date.now() - t0, ok, error: e ? String((e && e.message) || e).slice(0, 300) : null }); if (trace.length > 60) trace.length = 60; };
+  return Promise.race([promise, timeout]).then(v => { finish(true); return v; }, e => { finish(false, e); throw e; });
+}
+let useMem = false, fallbackReason = null;
+let storageFailedAt = 0;
+const storageGuard = () => { if (Date.now() - storageFailedAt < 60000) throw new Error('monday storage did not answer a moment ago, so this call was skipped.'); };
+function sTrack(what, p) { return track(what, p, 25000).then(v => { storageFailedAt = 0; return v; }, e => { if (/did not answer within/.test(String(e.message))) storageFailedAt = Date.now(); throw e; }); }
+const boot = [];
+async function step(label, fn) {
+  let s = boot.find(x => x.label === label);
+  if (!s) { s = { label }; boot.push(s); }
+  s.status = 'running'; s.t0 = Date.now(); s.error = null;
+  try { const v = await fn(); s.status = 'ok'; s.ms = Date.now() - s.t0; return v; }
+  catch (e) { s.status = 'failed'; s.ms = Date.now() - s.t0; s.error = String((e && e.message) || e); throw e; }
+}
+
 // ---- storage ---------------------------------------------------------------------------------
 const mem = new Map();
 let gateChain = Promise.resolve();
@@ -37,9 +61,10 @@ function gated(fn) {
   return run;
 }
 async function kvGet(k) {
-  if (demo) return mem.has(k) ? JSON.parse(mem.get(k)) : null;
+  if (demo || useMem) return mem.has(k) ? JSON.parse(mem.get(k)) : null;
   return gated(async () => {
-    const r = await monday.storage.instance.getItem(k);
+    storageGuard();
+    const r = await sTrack(`storage read ${k}`, monday.storage.instance.getItem(k));
     const v = r && r.data && r.data.value;
     if (v == null || v === '') return null;
     if (typeof v === 'object') return v;
@@ -47,15 +72,16 @@ async function kvGet(k) {
   });
 }
 async function kvSet(k, o) {
-  if (demo) { mem.set(k, JSON.stringify(o)); return; }
+  if (demo || useMem) { mem.set(k, JSON.stringify(o)); return; }
   await gated(async () => {
-    const r = await monday.storage.instance.setItem(k, JSON.stringify(o));
+    storageGuard();
+    const r = await sTrack(`storage write ${k}`, monday.storage.instance.setItem(k, JSON.stringify(o)));
     if (r && r.data && r.data.success === false) throw new Error(`monday storage rejected the write for ${k}: ${r.data.error || 'unknown error'}`);
   });
 }
 async function kvDel(k) {
-  if (demo) { mem.delete(k); return; }
-  await gated(async () => { try { await monday.storage.instance.deleteItem(k); } catch (e) { /* already gone */ } });
+  if (demo || useMem) { mem.delete(k); return; }
+  await gated(async () => { try { storageGuard(); await sTrack(`storage delete ${k}`, monday.storage.instance.deleteItem(k)); } catch (e) { /* already gone or storage not answering */ } });
 }
 const CHUNK = 700000;
 async function putBlob(prefix, value) {
@@ -83,7 +109,7 @@ async function delBlob(prefix) {
 }
 
 // ---- monday API through the SDK ---------------------------------------------------------------
-function makeClient(log, maxRetries = SCAN.maxRetries) {
+function makeClient(log, maxRetries = SCAN.maxRetries, apiVersionOverride = '') {
   let calls = 0;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   async function queryWithRetries(q, variables = {}, context = 'query') {
@@ -95,8 +121,8 @@ function makeClient(log, maxRetries = SCAN.maxRetries) {
       try {
         const opts = {};
         if (variables && Object.keys(variables).length) opts.variables = variables;
-        if (API_VERSION) opts.apiVersion = API_VERSION;
-        json = await monday.api(q, opts);
+        if (apiVersionOverride || API_VERSION) opts.apiVersion = apiVersionOverride || API_VERSION;
+        json = await track(`API ${context}`, monday.api(q, opts), 90000);
       } catch (e) {
         const msg = (e && (e.message || e.error_message)) || String(e);
         if (e && typeof e === 'object' && (e.errors || e.error_code)) json = e;
@@ -153,11 +179,11 @@ function makeClient(log, maxRetries = SCAN.maxRetries) {
 }
 
 // ---- configuration ----------------------------------------------------------------------------
-const KEYS = { sources: 'cfg:sources', rules: 'cfg:rules', ui: 'cfg:ui', state: 'scan:state', ptr: 'snapshot:ptr' };
+const KEYS = { sources: 'cfg:sources', rules: 'cfg:rules', ui: 'cfg:ui', state: 'scan:state', ptr: 'snapshot:ptr', gov: 'cfg:governance' };
 async function getSources() { return { ...DEFAULT_SOURCES, ...((await kvGet(KEYS.sources)) || {}) }; }
 async function setSources(s) {
   const ids = a => [...new Set((a || []).map(String).filter(x => /^\d+$/.test(x)))];
-  const v = { workspaceIds: ids(s.workspaceIds), includeBoardIds: ids(s.includeBoardIds), excludeBoardIds: ids(s.excludeBoardIds) };
+  const v = { workspaceIds: ids(s.workspaceIds), includeBoardIds: ids(s.includeBoardIds), excludeBoardIds: ids(s.excludeBoardIds), includeInactive: !!s.includeInactive };
   await kvSet(KEYS.sources, v);
   return v;
 }
@@ -267,6 +293,7 @@ async function runScan(st) {
       st.status = 'cancelled'; st.finishedAt = new Date().toISOString();
       log('warn', 'Scan cancelled; the previous cache is unchanged.');
     } else {
+      st.phase = 'saving'; emit();
       log('info', 'All boards are processed and the snapshot is being built.');
       st.apiCalls = client.calls();
       const snap = buildSnapshot({ results, ctx: { ...found, userMap }, rules, state: st });
@@ -310,8 +337,16 @@ async function route(path, opts = {}) {
   const body = opts.body || {};
   const [p, qs] = path.split('?');
   if (p === '/state') {
-    const [sources, rules, ptr, ui, scan] = await Promise.all([getSources(), getRules(), demo ? null : kvGet(KEYS.ptr), kvGet(KEYS.ui), currentScan()]);
-    return { demo, isAdmin: ctx.isAdmin, tokenSaved: true, user: ctx.userName, scan, snapshot: demo ? { generatedAt: demoSnap.generatedAt, totals: demoSnap.totals } : ptr, sources: demo ? demoSnap.sources : sources, rules: demo ? { ...rules, ...demoSnap.rules } : rules, autoRefresh: !!(ui && ui.autoRefresh), staleDays: STALE_DAYS };
+    const readAll = () => Promise.all([getSources(), getRules(), demo ? null : kvGet(KEYS.ptr), kvGet(KEYS.ui), currentScan()]);
+    let got;
+    try { got = await step('Reading saved settings from monday storage', readAll); }
+    catch (e) {
+      if (demo) throw e;
+      useMem = true; fallbackReason = e.message;
+      got = await readAll();
+    }
+    const [sources, rules, ptr, ui, scan] = got;
+    return { demo, rbac: true, storageFallback: useMem ? fallbackReason : null, isAdmin: ctx.isAdmin, tokenSaved: true, user: ctx.userName, scan, snapshot: demo ? { generatedAt: demoSnap.generatedAt, totals: demoSnap.totals } : ptr, sources: demo ? demoSnap.sources : sources, rules: demo ? { ...rules, ...demoSnap.rules } : rules, staleDays: STALE_DAYS };
   }
   if (p === '/snapshot') {
     if (demo) return demoSnap;
@@ -327,9 +362,18 @@ async function route(path, opts = {}) {
   if (p === '/refresh' && method === 'POST') { need(); return startScan('manual'); }
   if (p === '/refresh/cancel') { need(); if (running) { running.cancel = true; return { cancelled: true }; } return { cancelled: false }; }
   if (p === '/sources') { need(); return setSources(body); }
+  if (p === '/governance') {
+    const cur = (await kvGet(KEYS.gov)) || {};
+    if (method !== 'POST') return cur;
+    need();
+    const id = String(body.id || '');
+    if (!/^[a-z]-[a-z0-9]{2,20}$/.test(id)) throw new Error('Unknown task.');
+    if (body.done) cur[id] = { at: new Date().toISOString(), by: ctx.userName || '' }; else delete cur[id];
+    await kvSet(KEYS.gov, cur);
+    return cur;
+  }
   if (p === '/rules') { need(); return setRules(body); }
   if (p === '/rules/override') { need(); return setOverride(body); }
-  if (p === '/auto') { need(); await kvSet(KEYS.ui, { autoRefresh: !!body.on }); return { autoRefresh: !!body.on }; }
   if (p === '/boards/lookup') {
     need();
     const id = parseIdOrUrl(decodeURIComponent((qs || '').replace(/^q=/, '')));
@@ -350,19 +394,46 @@ async function route(path, opts = {}) {
       return { id: String(ws.id), name: ws.name, kind: ws.kind };
     } catch (e) { const err = new Error(e.message.split('\n')[0]); err.detail = e.message; err.reported = e.reported; throw err; }
   }
+  if (p === '/diag') return { trace, pending: [...pending.values()].map(x => ({ what: x.what, waitedMs: Date.now() - x.t0 })), boot: boot.map(b => ({ ...b })), env: { demo, isAdmin: ctx.isAdmin, user: ctx.userName, userId: ctx.userId, apiVersion: API_VERSION || 'account default', hasSdk: !!monday, url: location.href } };
+  if (p === '/diag/selftest') return runSelfTest();
+  if (p.startsWith('/rbac')) return rbacRoute(p, method, body, qs);
   const e = new Error(`Unknown route ${path}`); e.status = 404; throw e;
 }
 
+async function runSelfTest() {
+  storageFailedAt = 0;
+  const out = [];
+  const check = async (name, fn) => { const t0 = Date.now(); try { const detail = await fn(); out.push({ name, ok: true, ms: Date.now() - t0, detail: detail || '' }); } catch (e) { out.push({ name, ok: false, ms: Date.now() - t0, detail: String((e && e.message) || e) }); } };
+  await check('monday SDK is present', async () => { if (!monday) throw new Error('window.mondaySdk is missing.'); return 'yes'; });
+  await check('View context', async () => { const c = await withTimeout(monday.get('context'), 5000); if (!c || !c.data) throw new Error('No context within 5 s. The page is probably not running inside a monday board view.'); return `user ${c.data.user ? c.data.user.id : '?'}, admin ${c.data.user ? c.data.user.isAdmin : '?'}, board ${c.data.boardId || '?'}`; });
+  let storageOk = false;
+  await check('Storage write and read', async () => {
+    if (demo) throw new Error('Demo mode has no monday storage.');
+    await sTrack('storage write diag:test', monday.storage.instance.setItem('diag:test', JSON.stringify({ at: Date.now() })));
+    const r = await sTrack('storage read diag:test', monday.storage.instance.getItem('diag:test'));
+    const v = r && r.data && r.data.value;
+    try { await sTrack('storage delete diag:test', monday.storage.instance.deleteItem('diag:test')); } catch (e) { /* ignore */ }
+    if (!v) throw new Error('Wrote a value but could not read it back.');
+    storageOk = true;
+    return useMem ? 'round trip worked now. Reload the view to use storage again.' : 'round trip worked';
+  });
+  const client = makeClient(() => {}, 1);
+  await check('API: me', async () => { const d = await client.query('query { me { id name account { name slug } } }', {}, 'self-test me'); return `${d.me.name} on ${d.me.account.name}`; });
+  await check('API: workspace in Sources', async () => { const src = storageOk ? await getSources() : DEFAULT_SOURCES; const ws = await fetchWorkspace(client, src.workspaceIds[0]); if (!ws) throw new Error(`Workspace ${src.workspaceIds[0]} was not returned. The signed in user may not be a member.`); return ws.name; });
+  await check('API: boards in the workspace', async () => { const src = storageOk ? await getSources() : DEFAULT_SOURCES; const r = await client.query(`query { boards(workspace_ids: [${idOk(src.workspaceIds[0])}], state: active, limit: 5, page: 1) { id name } }`, {}, 'self-test boards'); return `${(r.boards || []).length} boards on the first page`; });
+  await check('API: teams (needs teams:read)', async () => { const d = await makeClient(() => {}, 1, RBAC_API_VERSION).query('query { teams { id } }', {}, 'self-test teams'); return `${(d.teams || []).length} teams`; });
+  return out;
+}
 async function init() {
   if (!monday) demo = true;
   if (!demo) {
-    const c = await withTimeout(monday.get('context'), 3000);
-    if (!c || !c.data) demo = true;
+    const c = await step('Connecting to monday', () => withTimeout(monday.get('context'), 3000)).catch(() => null);
+    if (!c || !c.data) { demo = true; const bs = boot.find(x => x.label === 'Connecting to monday'); if (bs) { bs.status = 'failed'; bs.error = 'monday did not send the view context within 3 s, so the app opened in demo mode with sample data. Open it from a board view inside monday.'; } }
     else {
       const u = c.data.user || {};
       ctx.userId = String(u.id || '');
       ctx.isAdmin = (u.isAdmin === true || ADMIN_USER_IDS.includes(ctx.userId)) && !u.isGuest && !u.isViewOnly;
-      const me = await withTimeout(monday.api('query { me { name } }'), 4000);
+      const me = await step('Checking your monday account', () => withTimeout(monday.api('query { me { name } }'), 6000)).catch(() => null);
       ctx.userName = (me && me.data && me.data.me && me.data.me.name) || `user ${ctx.userId}`;
     }
   }
@@ -371,10 +442,3 @@ async function init() {
     ctx = { userId: 'demo', userName: 'Demo user', isAdmin: true };
   }
 }
-
-window.B = {
-  init, route,
-  onProgress: fn => listeners.push(fn),
-  openItem: (boardId, itemId) => { if (monday && !demo) monday.execute('openItemCard', { itemId: Number(itemId) }); else window.open(`https://${(demoSnap && demoSnap.account.slug) || 'app'}.monday.com/boards/${boardId}/pulses/${itemId}`, '_blank'); },
-  isDemo: () => demo
-};

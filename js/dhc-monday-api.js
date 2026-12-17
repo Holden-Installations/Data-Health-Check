@@ -1,6 +1,5 @@
 /* Data Health Check — dhc-monday-api.js
  * Pure monday API helpers: error text, response classification, queries and fetchers.
- * The fetchers take a client (see makeClient in dhc-backend.js); no network code lives here.
  */
 'use strict';
 
@@ -145,7 +144,7 @@ const FRAGMENTS = [
   }
 }`,
 `fragment ItemFields on Item {
-  id name created_at updated_at
+  id name state created_at updated_at
   group { id title }
   column_values { id type text value }
 }`
@@ -222,7 +221,7 @@ async function fetchBoardsByIds(c, ids) {
   return out;
 }
 
-async function fetchBoardItems(c, board, pageSize, log) {
+async function fetchBoardItems(c, board, pageSize, log, includeInactive = false) {
   const ctx = `Items for board ${board.id} '${board.name}'`;
   const firstQs = FRAGMENTS.map(f => fill([ITEMS_FIRST], { BOARD: asId(board.id), LIMIT: pageSize })[0] + '\n' + f);
   const first = await c.variants(firstQs, `${ctx}, page 1`);
@@ -253,5 +252,8 @@ async function fetchBoardItems(c, board, pageSize, log) {
       break;
     }
   }
-  return { items, pages: page, partial, variant };
+  if (includeInactive) return { items, pages: page, partial, variant };
+  const live = items.filter(i => !i.state || i.state === 'active');
+  if (live.length < items.length) log('info', `${ctx}: ${items.length - live.length} archived or deleted items were left out.`);
+  return { items: live, pages: page, partial, variant };
 }

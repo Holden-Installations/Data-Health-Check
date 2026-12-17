@@ -9,7 +9,8 @@
 const DEFAULT_SOURCES = {
   workspaceIds: ['6915398', '6060572'], // every board in these workspaces is a data source
   includeBoardIds: [],       // extra boards from anywhere in the account
-  excludeBoardIds: []        // boards to leave out of the audit
+  excludeBoardIds: [],       // boards to leave out of the audit
+  includeInactive: false     // archived and deleted boards and items are left out unless this is on
 };
 
 const DEFAULT_RULES = {
@@ -41,6 +42,6 @@ const ERROR_ROW_PATTERN = /\b(error|exception|failed|failure|too many requests|d
 const TEST_NAME_PATTERN = /(^|[\s|_-])(test|tmp|temp|sandbox|copy of|duplicate of)([\s|_-]|\d|$)/i;
 
 // ---- standalone settings -------------------------------------------------------------------
-const API_VERSION = '2026-07'; // fixed to match the n8n workflows (handover doc Section 9.1)
+const API_VERSION = '2026-07'; // fixed to match the n8n workflows (handover doc Section 9.1); the Access tab uses 2026-10 for board roles
 const ADMIN_USER_IDS = [];     // extra user ids that may run refreshes or change settings, as strings
 const STALE_DAYS = 7;          // the cache counts as stale after this many days

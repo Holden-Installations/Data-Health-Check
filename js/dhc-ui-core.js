@@ -11,10 +11,11 @@ const TYPE_HELP = { Null: 'Empty where the column is normally filled', Duplicate
 const HEAT_LABEL = { Null: 'Missing', Duplicate: 'Duplicates', Outlier: 'Outliers', Format: 'Format', DateRange: 'Dates', Timeline: 'Timelines', Label: 'Labels', InactiveOwner: 'Inactive' };
 const SRC_LABEL = { column: 'owner column', parent: 'parent item', board: 'board owner', creator: 'item creator', none: 'nobody' };
 
-const S = { state: null, snap: null, tab: 'overview', suggested: false, boardId: null, ownerKey: null, q: '', fType: '', fBoard: '', fOwner: '', page: 0, logLevel: 'all', heat: { metric: 'count', all: false }, clientErrors: [], toast: null, confirm: false, busy: false, srcDraft: null, srcDirty: false, lookup: null, wsLookup: null, ruleDraft: null, log: null, msgFor: null };
+const S = { state: null, snap: null, tab: 'overview', suggested: false, gov: { sub: 'overview', done: {}, loaded: false }, boardId: null, ownerKey: null, q: '', fType: '', fBoard: '', fOwner: '', page: 0, logLevel: 'all', heat: { metric: 'count', all: false }, clientErrors: [], toast: null, confirm: false, busy: false, srcDraft: null, srcDirty: false, lookup: null, wsLookup: null, ruleDraft: null, log: null, msgFor: null };
 let derived = null, lastRun = false;
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtDur = sec => { sec = Math.max(0, Math.round(sec)); if (sec < 60) return sec + ' s'; const m = Math.floor(sec / 60); return m + ' min ' + String(sec % 60).padStart(2, '0') + ' s'; };
 const num = n => (n == null ? '' : Number(n).toLocaleString('en-IE'));
 const when = iso => (iso ? new Date(iso).toLocaleString('en-IE', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'never');
 const ago = iso => { if (!iso) return 'never'; const m = Math.round((Date.now() - new Date(iso)) / 60000); if (m < 2) return 'just now'; if (m < 120) return m + ' min ago'; const h = Math.round(m / 60); if (h < 48) return h + ' h ago'; return Math.round(h / 24) + ' days ago'; };
@@ -53,17 +54,24 @@ function derive() {
   derived = { key, items, byType, perBoard, perOwner, issues, hidden, boardById };
   return derived;
 }
+// A person with only an email address on their account is shown as Firstname Lastname.
+// niceName() is defined in dhc-access.js (the screen had an identical copy).
+function tidyNames(sn) {
+  for (const o of Object.values(sn.owners || {})) if (o && o.name) o.name = niceName(o.name);
+  for (const b of sn.boards || []) for (const o of b.boardOwners || []) if (o && o.name) o.name = niceName(o.name);
+  return sn;
+}
 const ownerName = k => (S.snap.owners[k] ? S.snap.owners[k].name : k);
 
-let autoTried = false;
+setInterval(() => { const el = document.getElementById('progress'); if (el && S.state && S.state.scan && S.state.scan.status === 'running') el.innerHTML = progressInner(); const tb = document.getElementById('topbar'); if (tb) tb.innerHTML = topbarHtml(); }, 1000);
 async function loadAll() {
   try {
     S.state = await api('/state');
-    if (S.state.snapshot) { try { S.snap = await api('/snapshot'); derived = null; } catch (e) { if (e.status !== 404) throw e; } }
+    if (S.state.snapshot) { try { S.snap = tidyNames(await api('/snapshot')); derived = null; } catch (e) { if (e.status !== 404) throw e; } }
     S.srcDraft = null; S.ruleDraft = null;
   } catch (e) { AM.reportLoadFailure(e, "Couldn't load the Data Health Check"); fail(e); }
   render();
-  if (!autoTried) { autoTried = true; maybeAutoRefresh(); }
+
 }
 function subscribe() {
   window.B.onProgress(sc => {
@@ -72,10 +80,4 @@ function subscribe() {
     const run = sc.status === 'running';
     if (lastRun && !run) { lastRun = run; loadAll(); } else { lastRun = run; render(); }
   });
-}
-async function maybeAutoRefresh() {
-  const st = S.state;
-  if (!st || !st.isAdmin || st.demo || !st.autoRefresh || (st.scan && st.scan.status === 'running')) return;
-  const stale = !S.snap || (Date.now() - new Date(S.snap.generatedAt)) > st.staleDays * 86400000;
-  if (stale) { try { const r = await api('/refresh', { method: 'POST' }); if (r.started) { S.state.scan = r.state; lastRun = true; render(); } } catch (e) { fail(e); } }
 }

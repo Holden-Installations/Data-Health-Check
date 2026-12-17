@@ -1,6 +1,5 @@
 /* Data Health Check — dhc-demo-data.js
  * Sample scan results shown when the app is opened outside monday (demo mode).
- * Same data as the built file's <script id="dq-demo"> block.
  */
 'use strict';
 

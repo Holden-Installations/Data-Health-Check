@@ -25,7 +25,7 @@ async function discoverBoards(client, sources, log) {
     workspaces.push({ id: String(ws.id), name: ws.name, kind: ws.kind });
     try { for (const f of await fetchFolders(client, wsId)) folders[String(f.id)] = f.name; }
     catch (e) { if (e.fatal) throw e; log('error', `Folders for workspace ${wsId} could not be read. Folder names will be missing.`, e.message); }
-    const boards = await fetchBoardsInWorkspace(client, wsId, false);
+    const boards = await fetchBoardsInWorkspace(client, wsId, !!sources.includeInactive);
     log('info', `Workspace ${ws.name}: ${boards.length} boards.`);
     for (const b of boards) found.set(String(b.id), b);
   }
@@ -36,6 +36,11 @@ async function discoverBoards(client, sources, log) {
     for (const b of more) found.set(String(b.id), b);
     for (const id of extra) if (!got.has(id)) log('error', `Added board ${id} was not returned. It was deleted, or the user running the scan cannot see it.`);
   }
+  if (!sources.includeInactive) {
+    const inactive = [...found.values()].filter(b => b.state && b.state !== 'active');
+    for (const b of inactive) found.delete(String(b.id));
+    if (inactive.length) log('info', `${inactive.length} archived or deleted boards were left out. Turn on the option on the Sources tab to include them.`);
+  }
   if (!found.size) throw Object.assign(new Error('No boards were found for the configured sources. Check the Sources tab.'), { fatal: true });
 
   let users;
@@ -45,7 +50,7 @@ async function discoverBoards(client, sources, log) {
   const catalog = [...found.values()].map(b => ({ id: String(b.id), name: b.name, type: b.type, workspaceId: b.workspace_id ? String(b.workspace_id) : null, folder: b.board_folder_id ? folders[String(b.board_folder_id)] || null : null, items: b.items_count == null ? null : b.items_count, excluded: sources.excludeBoardIds.includes(String(b.id)) }));
   const inScope = [...found.values()].filter(b => !sources.excludeBoardIds.includes(String(b.id)));
   log('info', `${found.size} boards found, ${inScope.length} in scope after exclusions.`);
-  const boardList = inScope.map(b => ({ ...b, folderName: b.board_folder_id ? folders[String(b.board_folder_id)] || null : null }));
+  const boardList = inScope.map(b => ({ ...b, includeInactive: !!sources.includeInactive, folderName: b.board_folder_id ? folders[String(b.board_folder_id)] || null : null }));
   return { me: { id: me.id, name: me.name, slug: me.account.slug, account: me.account.name }, workspaces, catalog, sources, boardList, users: [...users.values()] };
 }
 
@@ -56,7 +61,14 @@ async function scanBoard({ board, client, userMap, rules, log, position }) {
     return { outcome: 'ok', result: { board: { ...base, items: 0, status: 'Skipped (workdoc)', groups: 0, emptyGroups: 0, columns: 0, unusedColumns: 0, ownerColumn: null, peopleColumns: [], boardOwners: [], stale: 0, isLog: false, errorRows: 0 }, columns: [], items: [] } };
   }
   try {
-    const fetched = await fetchBoardItems(client, board, SCAN.itemsPageSize, log);
+    const fetched = await fetchBoardItems(client, board, SCAN.itemsPageSize, log, !!board.includeInactive);
+    if (!board.includeInactive) {
+      // Second layer: items in an archived or deleted group, and any item that is not active, never reach the checks.
+      const deadGroups = new Set((board.groups || []).filter(g => g && (g.archived || g.deleted)).map(g => String(g.id)));
+      const before = fetched.items.length;
+      fetched.items = fetched.items.filter(i => i && (!i.state || i.state === 'active') && !(i.group && deadGroups.has(String(i.group.id))));
+      if (fetched.items.length < before) log('info', `Board '${board.name}': ${before - fetched.items.length} items in archived or deleted groups, or not active, were left out.`);
+    }
     const res = analyseBoard(board, fetched.items, { rules, userMap, nowMs: Date.now() });
     Object.assign(res.board, { folder: base.folder, status: fetched.partial ? 'PARTIAL' : 'OK', pages: fetched.pages });
     log('info', `Board ${position.idx + 1}/${position.total} '${board.name}': ${res.board.items} items, ${res.items.filter(i => i.f.length).length} with issues.`);
