@@ -21,7 +21,7 @@ jobs:
   pipeline:
     uses: Holden-Installations/shared-workflows/.github/workflows/monday-deploy.yml@main
     with:
-      app_id: 'REPLACE_WITH_APP_ID'          # the Data Health Check app id from the monday developer centre
+      app_id: '12919211'          # the Data Health Check app id from the monday developer centre
       app_name: 'Data Health Check'
       multi_folder: true
     secrets:
