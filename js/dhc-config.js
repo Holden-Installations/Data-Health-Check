@@ -7,7 +7,7 @@
 // Defaults and limits. Everything here can be overridden in the app (Sources and Rules tabs).
 
 const DEFAULT_SOURCES = {
-  workspaceIds: ['6915398'], // every board in these workspaces is a data source
+  workspaceIds: ['6915398', '6060572'], // every board in these workspaces is a data source
   includeBoardIds: [],       // extra boards from anywhere in the account
   excludeBoardIds: []        // boards to leave out of the audit
 };
